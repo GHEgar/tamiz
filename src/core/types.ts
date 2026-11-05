@@ -17,6 +17,16 @@ export interface WfsSource {
     wpsUrl?: string;
 }
 
+export interface AtlasSource {
+    url: string;
+    dataset: string;
+    toFilter: (cql: string | null) => unknown;
+    fetch?: FetchLike;
+    headers?: Record<string, string>;
+}
+
+export type TableSource = WfsSource | AtlasSource;
+
 export interface CqlComposerLike {
     set(name: string, fragment: string | null): void;
 }
@@ -91,6 +101,7 @@ export interface TableSnapshot {
     pageSize: number;
     pageCount: number | null;
     total: number | null;
+    more: boolean | null;
     sort: Sort | null;
     filters: Readonly<Record<string, ColumnFilter>>;
     baseCql: string | null;

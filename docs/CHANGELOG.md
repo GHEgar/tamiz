@@ -3,6 +3,20 @@
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y versionado con
 [SemVer](https://semver.org/lang/es/).
 
+## [Sin publicar]
+
+### Agregado
+
+- `source` acepta un dataset de Atlas (`{ url, dataset, toFilter }`) además de un feature type WFS.
+  Pagina con `POST /query`, lee el esquema del detalle del dataset, descarga GeoJSON por `/export` y
+  proyecta a EPSG:3857 cuando el mapa lo pide. `toFilter` traduce el CQL de la tabla al filtro JSON.
+- `snapshot.more`: con un origen que no cuenta, indica si la página vino llena mientras `total` es `null`.
+
+### Cambiado
+
+- El core habla con el origen a través de una interfaz interna (`describe`, página, conteo y descarga);
+  `AttributeTable.source` es `WfsSource | AtlasSource`. `DistinctQuery` trae también `backend`.
+
 ## [0.4.1] - 2026-10-20
 
 ### Agregado

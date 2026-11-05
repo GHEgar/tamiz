@@ -1,8 +1,8 @@
 import { and, filterToCql } from './cql.js';
 import { splitFilter } from './filters.js';
 import { effectiveCql, type QueryState } from './query.js';
+import type { FeatureBackend } from './backend.js';
 import type { ColumnFilter, Scalar, Schema, WfsSource } from './types.js';
-import { getCollection } from './wfs.js';
 import { aggregateCounts, pagedUnique } from './wps.js';
 
 export type DistinctOrder = 'value' | 'count';
@@ -25,6 +25,7 @@ export interface DistinctValues {
 
 export interface DistinctQuery {
     source: WfsSource;
+    backend: FeatureBackend;
     column: string;
     cql: string | null;
     search: string | null;
@@ -73,7 +74,7 @@ const toResult = (entries: readonly Entry[], complete: boolean, counts: boolean)
 };
 
 export const scanDistinct: DistinctProvider = async query => {
-    const collection = await getCollection(query.source, {
+    const collection = await query.backend.getCollection({
         cql: query.cql,
         propertyNames: [query.column],
         sort: { field: query.column, direction: 'asc' },
@@ -104,7 +105,7 @@ export const wpsDistinct: DistinctProvider = async query => {
 const PROVIDERS = { scan: scanDistinct, wps: wpsDistinct } as const;
 
 interface DistinctContext {
-    source: WfsSource;
+    backend: FeatureBackend;
     idField: string | null;
     strategy: DistinctStrategy;
     getState: () => QueryState & { schema: Schema | null };
@@ -127,8 +128,10 @@ export const createDistinct = (context: DistinctContext): Distinct => ({
         const remote = search !== null && family === 'text';
         const cql = and([base, remote ? filterToCql(column, { kind: 'text', op: 'contains', value: search }) : null]);
         const provider = typeof context.strategy === 'function' ? context.strategy : PROVIDERS[context.strategy];
+        if (provider === wpsDistinct && !context.backend.wfs) throw new Error('WPS distinct values need a WFS source');
         const result = await provider({
-            source: context.source,
+            source: context.backend.wfs as WfsSource,
+            backend: context.backend,
             column,
             cql,
             search,

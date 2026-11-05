@@ -6,12 +6,13 @@ import { createDownloads, type Downloads } from './table-download.js';
 import { buildChips, composerCql, effectiveCql, type ComposerScope, type Labels, type QueryState } from './query.js';
 import { applySelection, sameSelection } from './selection.js';
 import type {
-    ColumnFilter, ConditionFilter, CqlComposerLike, Row, Scalar, Schema, SelectMode, Sort, Status, TableEvent, TableSnapshot, WfsSource,
+    ColumnFilter, ConditionFilter, CqlComposerLike, Row, Scalar, Schema, SelectMode, Sort, Status, TableEvent, TableSnapshot, TableSource,
 } from './types.js';
-import { describe, getCollection, hits, matchedOf, toRows, type GeoJsonCollection } from './wfs.js';
+import { matchedOf, toRows, type GeoJsonCollection } from './wfs.js';
+import { backendOf } from './backend.js';
 
 export interface TableOptions {
-    source: WfsSource;
+    source: TableSource;
     pageSize?: number;
     idField?: string | null;
     baseCql?: string | null;
@@ -37,7 +38,7 @@ export interface FeatureRequest {
 }
 
 export interface AttributeTable extends Downloads, Distinct {
-    readonly source: WfsSource;
+    readonly source: TableSource;
     readonly idField: string | null;
     subscribe(listener: () => void): () => void;
     getSnapshot(): TableSnapshot;
@@ -72,6 +73,7 @@ interface State extends QueryState, ColumnState {
     page: number;
     pageSize: number;
     total: number | null;
+    more: boolean | null;
     sort: Sort | null;
     anchor: string | null;
 }
@@ -80,6 +82,7 @@ const toError = (value: unknown): Error => (value instanceof Error ? value : new
 
 export const createAttributeTable = (options: TableOptions): AttributeTable => {
     const source = options.source;
+    const backend = backendOf(source);
     const idField = options.idField ?? null;
     const labels = options.labels ?? {};
     const emit = (event: TableEvent): void => options.onEvent?.(event);
@@ -94,7 +97,7 @@ export const createAttributeTable = (options: TableOptions): AttributeTable => {
 
     let state: State = {
         status: 'idle', error: null, schema: options.schema ?? null, rows: [], page: 0,
-        pageSize: Math.max(1, options.pageSize ?? 100), total: null, sort: options.sort ?? null,
+        pageSize: Math.max(1, options.pageSize ?? 100), total: null, more: null, sort: options.sort ?? null,
         baseCql: options.baseCql ?? null, customCql: null, filters: {}, onlySelected: false,
         selection: new Set(), anchor: null, order: options.columns?.order ?? null,
         hidden: new Set(options.columns?.hidden ?? []), labels: options.columns?.labels ?? {},
@@ -114,7 +117,7 @@ export const createAttributeTable = (options: TableOptions): AttributeTable => {
             visibleColumns: columns.filter(column => column.visible), rows: current.rows,
             page: current.page, pageSize: current.pageSize,
             pageCount: current.total === null ? null : Math.max(1, Math.ceil(current.total / current.pageSize)),
-            total: current.total, sort: current.sort, filters: current.filters, baseCql: current.baseCql,
+            total: current.total, more: current.more, sort: current.sort, filters: current.filters, baseCql: current.baseCql,
             customCql: current.customCql, filtersCql: filtersToCql(current.filters),
             cql: effectiveCql(current, idField), chips: buildChips(current, labels),
             selection: current.selection, onlySelected: current.onlySelected,
@@ -151,13 +154,13 @@ export const createAttributeTable = (options: TableOptions): AttributeTable => {
         try {
             let schema = state.schema;
             if (!schema) {
-                schema = await describe(source, signal);
+                schema = await backend.describe(signal);
                 if (signal.aborted) return;
                 set({ schema });
                 emit({ type: 'schema', schema });
             }
             const cql = snapshot.cql;
-            const collection = await getCollection(source, {
+            const collection = await backend.getCollection({
                 cql, propertyNames: schema.fields.map(field => field.name), sort: state.sort ?? stableSort(schema),
                 startIndex: state.page * state.pageSize, count: state.pageSize,
             }, signal);
@@ -166,15 +169,15 @@ export const createAttributeTable = (options: TableOptions): AttributeTable => {
             if (countedCql !== cql || total === null) {
                 total = matchedOf(collection);
                 if (total === null) {
-                    total = state.page === 0 && rows.length < state.pageSize ? rows.length : await hits(source, cql, signal);
+                    total = state.page === 0 && rows.length < state.pageSize ? rows.length : await backend.hits(cql, signal);
                 }
-                countedCql = cql;
-                emit({ type: 'total', total });
+                countedCql = total === null ? undefined : cql;
+                if (total !== null) emit({ type: 'total', total });
             }
             if (signal.aborted) return;
             fetchedKey = fetchKey();
-            const lastPage = Math.max(0, Math.ceil(total / state.pageSize) - 1);
-            set({ status: 'ready', rows, total, page: Math.min(state.page, lastPage) });
+            const lastPage = total === null ? state.page : Math.max(0, Math.ceil(total / state.pageSize) - 1);
+            set({ status: 'ready', rows, total, more: total === null ? rows.length === state.pageSize : null, page: Math.min(state.page, lastPage) });
             emit({ type: 'page', page: state.page, rows: rows.length });
         } catch (error) {
             if (signal.aborted) return;
@@ -213,7 +216,7 @@ export const createAttributeTable = (options: TableOptions): AttributeTable => {
         const parts: (string | null)[] = [request.applyQuery ? effectiveCql(state, idField, false) : null];
         if (request.ids) parts.push(idsToCql(request.ids, idField) ?? 'EXCLUDE');
         if (request.bbox && geometryField) parts.push(bboxToCql(geometryField, request.bbox.extent, request.bbox.srsName));
-        return getCollection(source, {
+        return backend.getCollection({
             cql: and(parts), srsName: request.srsName ?? null, count: request.count ?? null,
         }, request.signal);
     };
@@ -282,7 +285,7 @@ export const createAttributeTable = (options: TableOptions): AttributeTable => {
         clearSelection: () => select([], 'replace'),
         setOnlySelected: value => { if (value !== state.onlySelected) setQuery({ onlySelected: value }); },
         fetchFeatures,
-        ...createDownloads({ source, idField, getState: () => state, getSnapshot: () => snapshot, emit }),
-        ...createDistinct({ source, idField, strategy: options.distinct ?? 'scan', getState: () => state }),
+        ...createDownloads({ backend, idField, getState: () => state, getSnapshot: () => snapshot, emit }),
+        ...createDistinct({ backend, idField, strategy: options.distinct ?? 'scan', getState: () => state }),
     };
 };

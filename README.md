@@ -287,6 +287,24 @@ These options are optional and structural, so tamiz does not depend on urdimbre:
 - `source.url` is used as given and `source.wpsUrl` skips guessing the WPS endpoint, so a catalog that
   already resolved both can pass them straight through.
 
+## Atlas sources
+
+`source` can also be an Atlas REST dataset instead of a WFS feature type. Atlas filters with a JSON
+predicate, so pass the translator from CQL, such as urdimbre's `toAtlasFilter`:
+
+```ts
+import { toAtlasFilter } from 'urdimbre/cql';
+
+const table = createAttributeTable({
+    source: { url: '/atlas/api/v1', dataset: 'municipalities', toFilter: cql => toAtlasFilter(cql) },
+});
+```
+
+Pages go through `POST /datasets/{id}/query`. Atlas does not count: `total` and `pageCount` stay
+`null` and `snapshot.more` is `true` while a full page came back, until the last page sets the total.
+Geometries arrive in EPSG:4326 and are projected when the map asks for EPSG:3857. Downloads use
+`/export` and only `json` (GeoJSON); `'wps'` distinct values need a WFS source, so use `'scan'`.
+
 ## Known limitations
 
 - Built for GeoServer WFS 2.0.0 and 1.1.0: `CQL_FILTER` is a GeoServer vendor parameter.

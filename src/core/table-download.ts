@@ -1,8 +1,8 @@
 import { and, idsToCql } from './cql.js';
 import { defaultFilename, formatName, resolveFormat, withExtension } from './download.js';
 import { effectiveCql, type QueryState } from './query.js';
-import type { DownloadOptions, Schema, Sort, TableEvent, TableSnapshot, WfsSource } from './types.js';
-import { buildUrl, getFeatureParams, send } from './wfs.js';
+import type { DownloadRequest, FeatureBackend } from './backend.js';
+import type { DownloadOptions, Schema, Sort, TableEvent, TableSnapshot } from './types.js';
 
 export interface DownloadResult {
     blob: Blob;
@@ -16,7 +16,7 @@ export interface Downloads {
 }
 
 interface DownloadContext {
-    source: WfsSource;
+    backend: FeatureBackend;
     idField: string | null;
     getState: () => QueryState & { schema: Schema | null; sort: Sort | null };
     getSnapshot: () => TableSnapshot;
@@ -24,10 +24,10 @@ interface DownloadContext {
 }
 
 export const createDownloads = (context: DownloadContext): Downloads => {
-    const request = (options: DownloadOptions): { params: Record<string, string>; filename: string } => {
+    const request = (options: DownloadOptions): DownloadRequest => {
         const state = context.getState();
         const snapshot = context.getSnapshot();
-        const spec = resolveFormat(options.format, context.source.version ?? '2.0.0');
+        const spec = resolveFormat(options.format, context.backend.wfs?.version ?? '2.0.0');
         const cql = options.onlySelected
             ? and([effectiveCql(state, context.idField, false), idsToCql([...state.selection], context.idField) ?? 'EXCLUDE'])
             : effectiveCql(state, context.idField);
@@ -42,32 +42,23 @@ export const createDownloads = (context: DownloadContext): Downloads => {
         }
         const filename = options.filename
             ? withExtension(options.filename, spec.extension)
-            : defaultFilename(context.source.typeName, spec.extension);
-        const params = getFeatureParams(context.source, {
-            cql,
-            propertyNames,
-            sort: state.sort,
-            outputFormat: spec.outputFormat,
-            srsName: options.srsName ?? null,
-            formatOptions: `filename:${filename}`,
-        });
-        return { params, filename };
+            : defaultFilename(context.backend.name, spec.extension);
+        return { cql, propertyNames, sort: state.sort, outputFormat: spec.outputFormat, srsName: options.srsName ?? null, filename };
     };
 
     return {
         downloadUrl(options) {
-            const { params } = request(options);
-            const url = buildUrl(context.source, params);
+            const url = context.backend.downloadUrl(request(options));
             context.emit({ type: 'download', format: formatName(options.format), url });
             return url;
         },
         async download(options) {
-            const { params, filename } = request(options);
-            const url = buildUrl(context.source, params);
-            const response = await send(context.source, params, options.signal);
+            const query = request(options);
+            const url = context.backend.downloadUrl(query);
+            const response = await context.backend.download(query, options.signal);
             const blob = await response.blob();
             context.emit({ type: 'download', format: formatName(options.format), url });
-            return { blob, filename, url };
+            return { blob, filename: query.filename, url };
         },
     };
 };
